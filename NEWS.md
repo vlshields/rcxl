@@ -1,3 +1,27 @@
+# rcxl (development version)
+
+* Cells are no longer lost from sheets that contain a filled-down formula.
+  Excel stores the formula on the first cell of the fill and writes the
+  others as an empty `<f t="shared" si="0"/>`. The parser looked for a
+  closing `</f>` from that element and skipped to the next cell that had
+  one, or to the end of the sheet, so the cells in between were dropped
+  without an error or warning. A sheet could come back with fewer rows than
+  it holds, or with values from different rows on the same line.
+
+* Workbooks that bind the spreadsheet namespace to a prefix, writing
+  `<x:row>` where Excel writes `<row>`, are now read. The Open XML SDK and
+  tools built on it produce such files. Previously a fully prefixed workbook
+  failed with a "sheet not found" error, and a workbook with only some parts
+  prefixed was read without an error or warning but with wrong contents: an
+  empty data frame for a prefixed worksheet, `NA` in place of text and
+  default column names for prefixed shared strings, and dates left as serial
+  numbers for prefixed styles.
+
+* A sheet whose relationship id is written under a prefix other than `r:` is
+  now resolved through the workbook relationships. Previously it was located
+  by its position in the workbook, which returned a different sheet when the
+  workbook order and the worksheet file numbering disagreed.
+
 # rcxl 0.1.2
 
 * Worker threads are now joined before an R error propagates. Previously an

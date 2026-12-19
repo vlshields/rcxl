@@ -461,9 +461,12 @@ hd_parts <- function(sheet) list(
     'leXfs><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="22" applyNumb',
     'erFormat="1"/></cellXfs></styleSheet>'),
   "xl/worksheets/sheet1.xml" = sheet)
-hd_sheet <- function(body)
-  paste0(hd_DECL, '<worksheet ', hd_NS, '><sheetData>', body,
-         '</sheetData></worksheet>')
+# dim: the threaded row parser presizes its grid from <dimension> and falls
+# back to the serial one without it, so a test of the workers must pass one
+hd_sheet <- function(body, dim = NULL)
+  paste0(hd_DECL, '<worksheet ', hd_NS, '>',
+         if (!is.null(dim)) paste0('<dimension ref="', dim, '"/>'),
+         '<sheetData>', body, '</sheetData></worksheet>')
 hd_hdr <- function(nm)
   paste0('<row r="1"><c r="A1" t="inlineStr"><is><t>', nm,
          '</t></is></c></row>')
@@ -585,7 +588,8 @@ if (nzchar(Sys.which(Sys.getenv("R_ZIPCMD", "zip")))) {
            '<c r="B', hd_i + 1L, '" t="inlineStr"><is><t>ré', hd_i,
            '€</t></is></c>',
            '<c r="C', hd_i + 1L, '" s="1"><v>', 40000L + hd_i %% 1000L,
-           '</v></c>', hd_bool, '</row>', collapse = ""))))
+           '</v></c>', hd_bool, '</row>', collapse = "")),
+    dim = paste0("A1:D", hd_n + 1L)))
   hd_thr <- Sys.getenv("RCXL_THREADS", unset = NA)
   Sys.setenv(RCXL_THREADS = "1")
   hd_ser <- read_xlsx(p)
@@ -657,7 +661,7 @@ if (nzchar(Sys.which(Sys.getenv("R_ZIPCMD", "zip")))) {
     '<row r="3">', hd_str("A3", "N&amp;A"), hd_str("B3", "N/A"),
     '<c r="C3" t="inlineStr"><is><r><t>N&amp;</t></r><r><t>A</t></r></is>',
     '</c></row>',
-    '<row r="4">', hd_one(4, 3), '</row>')))
+    '<row r="4">', hd_one(4, 3), '</row>'), dim = "A1:C4"))
   hd_thr <- Sys.getenv("RCXL_THREADS", unset = NA)
   Sys.setenv(RCXL_THREADS = "1")
   hd_s <- read_xlsx(p, na = c("N&A", "N/A"))
@@ -866,6 +870,244 @@ ov <- try(read_xlsx(crc_ovf("sst", hd_sheet(paste0(
        '</sst>')))), silent = TRUE)
 check(!inherits(ov, "try-error") && identical(ov$x, "alpha"),
       "overflow: absurd uniqueCount ignored")
+
+## ---- 12. namespace-prefixed parts -----------------------------------------
+# Excel binds the spreadsheet namespace as the default, so its tags are bare
+# (<row>). The Open XML SDK and tools built on it bind it to a prefix instead
+# (<x:row>), which is equally valid XML. Each workbook below is read twice,
+# once written the Excel way and once prefixed, and the two must agree.
+
+ns_prefix <- function(xml, pre = "x") {
+  xml <- gsub("<(/?)([A-Za-z])", paste0("<\\1", pre, ":\\2"), xml)
+  sub(' xmlns="', paste0(' xmlns:', pre, '="'), xml, fixed = TRUE)
+}
+ns_main <- c("xl/workbook.xml", "xl/styles.xml", "xl/sharedStrings.xml",
+             "xl/worksheets/sheet1.xml")
+ns_zip <- function(name, parts, prefixed = ns_main, pre = "x") {
+  parts[prefixed] <- lapply(parts[prefixed], ns_prefix, pre = pre)
+  crc_zip(crc_path(paste0("ns_", name)), parts)
+}
+ns_is <- function(ref, v)
+  paste0('<c r="', ref, '" t="inlineStr"><is><t>', v, '</t></is></c>')
+
+ns_sheet <- paste0(hd_DECL, '<worksheet ', hd_NS,
+  '><dimension ref="A1:E4"/><sheetData>',
+  '<row r="1">', ns_is("A1", "id"), '<c r="B1" t="s"><v>0</v></c>',
+  ns_is("C1", "when"), ns_is("D1", "flag"), ns_is("E1", "calc"), '</row>',
+  '<row r="2"><c r="A2"><v>1.5</v></c><c r="B2" t="s"><v>1</v></c>',
+  '<c r="C2" s="1"><v>44000.5</v></c><c r="D2" t="b"><v>1</v></c>',
+  '<c r="E2" t="str"><f>A2&amp;"&lt;c"</f><v>a&lt;c</v></c></row>',
+  '<row r="3"><c r="A3"><v>2</v></c><c r="B3" t="s"><v>2</v></c>',
+  '<c r="C3" s="1"><v>44001</v></c><c r="D3" t="b"><v>0</v></c>',
+  '<c r="E3" t="inlineStr"><is><r><t>ri</t></r><r><t>ch</t></r></is></c>',
+  '</row>',
+  '<row r="4"><c r="A4"><v>3</v></c><c r="B4" t="s"><v>3</v></c>',
+  '<c r="C4" s="1"><v>44002</v></c><c r="D4" t="b"><v>1</v></c>',
+  '<c r="E4" t="str"><v>z</v></c></row>',
+  '</sheetData></worksheet>')
+# string 2 spells out a prefixed tag as text: escaped, so it must survive
+ns_parts <- c(hd_parts(ns_sheet),
+  list("xl/sharedStrings.xml" = paste0(hd_DECL, '<sst ', hd_NS,
+       ' count="4" uniqueCount="4"><si><t>name</t></si>',
+       '<si><t>Acme &amp; Co</t></si><si><t>&lt;x:v&gt; x:y</t></si>',
+       '<si><r><t>sha</t></r><r><t>red</t></r></si></sst>')))
+
+# 12a. the unprefixed twin reads as written, so agreeing with it means
+# something
+ns_ref <- try(read_xlsx(crc_zip(crc_path("ns_ref"), ns_parts)), silent = TRUE)
+check(!inherits(ns_ref, "try-error") &&
+        identical(names(ns_ref), c("id", "name", "when", "flag", "calc")) &&
+        identical(ns_ref$id, c(1.5, 2, 3)) &&
+        identical(ns_ref$name, c("Acme & Co", "<x:v> x:y", "shared")) &&
+        inherits(ns_ref$when, "POSIXct") &&
+        identical(as.numeric(ns_ref$when),
+                  as.numeric(utc("2020-06-18 12:00:00")) + 86400 * c(0, 0.5, 1.5)) &&
+        identical(ns_ref$flag, c(TRUE, FALSE, TRUE)) &&
+        identical(ns_ref$calc, c("a<c", "rich", "z")),
+      "namespace: unprefixed reference reads as written")
+
+# 12b. every spreadsheet part prefixed, as the Open XML SDK writes it
+ns_p <- ns_zip("all", ns_parts)
+check(identical(try(read_xlsx(ns_p), silent = TRUE), ns_ref),
+      "namespace: fully prefixed workbook reads like its unprefixed twin")
+check(identical(try(xlsx_sheets(ns_p), silent = TRUE), "Sheet1"),
+      "namespace: sheet names from a prefixed workbook")
+check(identical(try(read_xlsx_all(ns_p), silent = TRUE), list(Sheet1 = ns_ref)),
+      "namespace: read_xlsx_all on a prefixed workbook")
+
+# 12c. one part prefixed at a time. Before prefixes were handled only the
+# workbook case errored; the others returned an empty frame, NA strings, or
+# dates as serial numbers, all without a warning.
+for (ns_part in ns_main)
+  check(identical(try(read_xlsx(ns_zip("one", ns_parts, ns_part)),
+                      silent = TRUE), ns_ref),
+        paste0("namespace: prefixed ", ns_part, " alone"))
+
+# 12d. the prefix is the writer's choice, and a comment holding a tag may
+# precede the root element
+ns_alt <- ns_parts
+ns_alt[ns_main] <- lapply(ns_alt[ns_main], function(x)
+  sub("?><", "?>\n<!-- <made by=\"a:b\"> --><", ns_prefix(x, "ssml"),
+      fixed = TRUE))
+check(identical(try(read_xlsx(crc_zip(crc_path("ns_alt"), ns_alt)),
+                    silent = TRUE), ns_ref),
+      "namespace: other prefix, comment before the root")
+
+# 12e. a prefixed sheet through the threaded row parser, which needs the
+# <dimension> element found as well
+ns_n <- 5000L
+ns_i <- seq_len(ns_n) + 1L
+ns_big <- paste0(hd_DECL, '<worksheet ', hd_NS, '><dimension ref="A1:C',
+  ns_n + 1L, '"/><sheetData><row r="1">', ns_is("A1", "num"),
+  ns_is("B1", "txt"), ns_is("C1", "when"), '</row>',
+  paste0('<row r="', ns_i, '"><c r="A', ns_i, '"><v>', ns_i, '.25</v></c>',
+         ns_is(paste0("B", ns_i), paste0("t", ns_i)),
+         '<c r="C', ns_i, '" s="1"><v>', 40000L + ns_i %% 1000L,
+         '</v></c></row>', collapse = ""),
+  '</sheetData></worksheet>')
+ns_bigparts <- hd_parts(ns_big)
+ns_thr <- Sys.getenv("RCXL_THREADS", unset = NA)
+Sys.setenv(RCXL_THREADS = "1")
+ns_ser <- try(read_xlsx(crc_zip(crc_path("ns_bigref"), ns_bigparts)),
+              silent = TRUE)
+Sys.setenv(RCXL_THREADS = "2")
+ns_par <- try(read_xlsx(ns_zip("big", ns_bigparts,
+                               c("xl/workbook.xml", "xl/styles.xml",
+                                 "xl/worksheets/sheet1.xml"))), silent = TRUE)
+if (is.na(ns_thr)) Sys.unsetenv("RCXL_THREADS") else
+  Sys.setenv(RCXL_THREADS = ns_thr)
+check(!inherits(ns_ser, "try-error") && nrow(ns_ser) == ns_n &&
+        identical(ns_ser$num, ns_i + 0.25) &&
+        identical(ns_ser$txt, paste0("t", ns_i)) &&
+        inherits(ns_ser$when, "POSIXct"),
+      "namespace: large unprefixed reference reads as written")
+check(identical(ns_par, ns_ser),
+      "namespace: prefixed sheet on worker threads matches serial unprefixed")
+
+# 12f. the relationship id on <sheet> is r:id only by convention. With
+# another prefix the sheet must still resolve through the relationships
+# part, not by guessing sheet<N>.xml from its position: here the first sheet
+# listed lives in sheet2.xml.
+ns_one <- function(v) hd_sheet(paste0(hd_hdr("x"),
+  '<row r="2"><c r="A2"><v>', v, '</v></c></row>'))
+ns_rel <- function(id, target) paste0('<Relationship Id="', id,
+  '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relation',
+  'ships/worksheet" Target="worksheets/', target, '"/>')
+ns_rid <- hd_parts(ns_one(1))
+ns_rid[["xl/worksheets/sheet2.xml"]] <- ns_one(2)
+ns_rid[["xl/_rels/workbook.xml.rels"]] <-
+  hd_rels(paste0(ns_rel("rId1", "sheet2.xml"), ns_rel("rId2", "sheet1.xml")))
+ns_rid[["xl/workbook.xml"]] <- paste0(hd_DECL, '<workbook xmlns="http://sch',
+  'emas.openxmlformats.org/spreadsheetml/2006/main" xmlns:rel="http://sche',
+  'mas.openxmlformats.org/officeDocument/2006/relationships"><sheets>',
+  '<sheet name="First" sheetId="1" rel:id="rId1"/>',
+  '<sheet name="Second" sheetId="2" rel:id="rId2"/></sheets></workbook>')
+ns_p <- crc_zip(crc_path("ns_rid"), ns_rid)
+ns_d <- try(c(read_xlsx(ns_p, sheet = "First")$x,
+              read_xlsx(ns_p, sheet = 2)$x), silent = TRUE)
+check(identical(ns_d, c(2, 1)),
+      "namespace: relationship id under a prefix other than r")
+
+# 12g. a deflated prefixed sheet big enough to inflate on the worker thread,
+# which strips the prefix there and hands back a shorter buffer
+if (exists("hd_write")) {
+  ns_n <- 40000L
+  ns_i <- seq_len(ns_n) + 1L
+  # digits that do not repeat, so the part stays large once deflated
+  ns_v <- sprintf("%.9f", (ns_i * 7919) %% 100003 / 7)
+  ns_def <- paste0(hd_DECL, '<worksheet ', hd_NS, '><dimension ref="A1:B',
+    ns_n + 1L, '"/><sheetData><row r="1">', ns_is("A1", "a"),
+    ns_is("B1", "b"), '</row>',
+    paste0('<row r="', ns_i, '"><c r="A', ns_i, '"><v>', ns_v, '</v></c>',
+           '<c r="B', ns_i, '"><v>', rev(ns_v), '</v></c></row>',
+           collapse = ""),
+    '</sheetData></worksheet>')
+  ns_thr <- Sys.getenv("RCXL_THREADS", unset = NA)
+  Sys.setenv(RCXL_THREADS = "2")
+  ns_p <- hd_write("ns_deflated", ns_prefix(ns_def))
+  ns_d <- try(read_xlsx(ns_p), silent = TRUE)
+  if (is.na(ns_thr)) Sys.unsetenv("RCXL_THREADS") else
+    Sys.setenv(RCXL_THREADS = ns_thr)
+  # the worker is only used past 256 KB of compressed sheet
+  check(file.size(ns_p) > 300e3,
+        "namespace: deflated fixture is large enough for the inflate worker")
+  check(!inherits(ns_d, "try-error") && identical(dim(ns_d), c(ns_n, 2L)) &&
+          isTRUE(all.equal(ns_d$a, as.numeric(ns_v), tolerance = 1e-12)) &&
+          isTRUE(all.equal(ns_d$b, as.numeric(rev(ns_v)), tolerance = 1e-12)),
+        "namespace: prefixed sheet inflated on a worker")
+} else cat("note: no zip command available; skipping the deflated prefix check\n")
+
+## ---- 13. shared formulas --------------------------------------------------
+# Filling a formula down in Excel stores its text once, on the first cell,
+# and writes every other cell of the fill as an empty <f t="shared" si="0"/>.
+# The scan for a formula's closing tag must not start from such an element:
+# there is none, so it ran on to the next cell that did have one, or to the
+# end of the sheet, and every cell in between was lost without a warning.
+
+sf_r <- 2:9
+# the fill's first cell holds the formula; Excel on macOS writes " />"
+sf_f <- ifelse(sf_r == 2L, '<f t="shared" ref="B2:B9" si="0">A2*2</f>',
+               ifelse(sf_r %% 2L == 0L, '<f t="shared" si="0"/>',
+                      '<f t="shared" si="0" />'))
+# row 5 carries an ordinary formula, so the fill cells above it have a later
+# </f> to run on to, while those below it have none before the sheet ends
+sf_c <- ifelse(sf_r == 5L,
+               '<c r="C5" t="str"><f>"c"&amp;A5</f><v>c5</v></c>',
+               ns_is(paste0("C", sf_r), paste0("c", sf_r)))
+sf_sheet <- hd_sheet(paste0(
+  '<row r="1">', ns_is("A1", "a"), ns_is("B1", "b"), ns_is("C1", "c"),
+  '</row>',
+  paste0('<row r="', sf_r, '"><c r="A', sf_r, '"><v>', sf_r, '</v></c>',
+         '<c r="B', sf_r, '">', sf_f, '<v>', sf_r * 2L, '</v></c>', sf_c,
+         '</row>', collapse = "")), dim = "A1:C9")
+sf_p <- crc_zip(crc_path("shared_formula"), hd_parts(sf_sheet))
+sf_thr <- Sys.getenv("RCXL_THREADS", unset = NA)
+Sys.setenv(RCXL_THREADS = "1")
+sf_s <- try(read_xlsx(sf_p), silent = TRUE)
+Sys.setenv(RCXL_THREADS = "2")
+sf_m <- try(read_xlsx(sf_p), silent = TRUE)
+if (is.na(sf_thr)) Sys.unsetenv("RCXL_THREADS") else
+  Sys.setenv(RCXL_THREADS = sf_thr)
+check(!inherits(sf_s, "try-error") && identical(dim(sf_s), c(8L, 3L)) &&
+        identical(sf_s$a, as.numeric(sf_r)) &&
+        identical(sf_s$b, as.numeric(sf_r * 2L)) &&
+        identical(sf_s$c, paste0("c", sf_r)),
+      "shared formula: every cell of a filled-down formula is read")
+check(identical(sf_m, sf_s),
+      "shared formula: worker threads agree with the serial read")
+
+# 13b. the other bodiless formula elements, in each kind of cell that can
+# carry one: a data table, an empty <f/>, one with no cached value, one
+# spread over several lines, and one on an error cell
+sf_b <- c(
+  '<c r="B2"><f t="dataTable" ref="B2:B3" dt2D="0" dtr="0" r1="A1"/><v>20</v></c>',
+  '<c r="B3"><f/><v>30</v></c>',
+  '<c r="B4"><f ca="1" /><v>40</v></c>',
+  '<c r="B5"><f t="shared" si="1"/></c>',
+  '<c r="B6">\n  <f t="shared" si="1" />\n  <v>60</v>\n</c>',
+  '<c r="B7" t="e"><f t="shared" si="1"/><v>#DIV/0!</v></c>',
+  '<c r="B8"><f t="shared" si="1"/><v>80</v></c>',
+  '<c r="B9" t="b"><f t="shared" si="1"/><v>1</v></c>')
+sf_sheet <- hd_sheet(paste0(
+  '<row r="1">', ns_is("A1", "a"), ns_is("B1", "b"), ns_is("C1", "c"),
+  '</row>',
+  paste0('<row r="', sf_r, '"><c r="A', sf_r, '"><v>', sf_r, '</v></c>', sf_b,
+         '<c r="C', sf_r, '" t="str"><f t="shared" si="2"/><v>c', sf_r,
+         '</v></c></row>', collapse = "")), dim = "A1:C9")
+sf_p <- crc_zip(crc_path("bodiless_formula"), hd_parts(sf_sheet))
+Sys.setenv(RCXL_THREADS = "1")
+sf_s <- try(read_xlsx(sf_p, col_types = "text"), silent = TRUE)
+Sys.setenv(RCXL_THREADS = "2")
+sf_m <- try(read_xlsx(sf_p, col_types = "text"), silent = TRUE)
+if (is.na(sf_thr)) Sys.unsetenv("RCXL_THREADS") else
+  Sys.setenv(RCXL_THREADS = sf_thr)
+check(!inherits(sf_s, "try-error") && identical(dim(sf_s), c(8L, 3L)) &&
+        identical(sf_s$a, as.character(sf_r)) &&
+        identical(sf_s$b, c("20", "30", "40", NA, "60", NA, "80", "TRUE")) &&
+        identical(sf_s$c, paste0("c", sf_r)),
+      "shared formula: every bodiless formula form keeps its row intact")
+check(identical(sf_m, sf_s),
+      "shared formula: bodiless forms agree on worker threads")
 
 if (fails > 0L) stop(fails, " golden check(s) failed")
 cat("all golden checks passed\n")

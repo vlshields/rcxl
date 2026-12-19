@@ -494,6 +494,62 @@ static const char *zsrc_payload(const zipsrc_t *z, const mz_zip_archive_file_sta
     return z->data + start;
 }
 
+/* Some writers, the Open XML SDK among them, bind the spreadsheet namespace
+   to a prefix, so a part arrives as <x:row>...</x:row> where Excel writes
+   <row>...</row>.  Every scanner here matches the bare names, so a prefixed
+   part is rewritten in place once, dropping the root element's prefix from
+   each tag that carries it.  A part written the usual way is recognised
+   from its root tag and left alone, so it pays for a few dozen bytes of
+   scanning.  Touches no R API: it also runs on the inflate worker.  Returns
+   the new length. */
+#define NS_PREFIX_MAX 32
+static size_t strip_ns_prefix(char *buf, size_t n)
+{
+    const char *end = buf + n;
+    const char *p = buf;
+    for (;;) {
+        p = memchr(p, '<', (size_t)(end - p));
+        if (!p || end - p < 2) return n;
+        if (p[1] != '?' && p[1] != '!') break;
+        /* a declaration or comment ahead of the root may itself hold '<' */
+        const char *stop = p[1] == '?' ? sfind(p, end, "?>")
+                         : end - p >= 4 && p[2] == '-' && p[3] == '-'
+                               ? sfind(p + 4, end, "-->")
+                               : memchr(p, '>', (size_t)(end - p));
+        if (!stop) return n;
+        p = stop + 1;
+    }
+    char pre[NS_PREFIX_MAX];
+    size_t plen = 0;
+    for (const char *q = p + 1; q < end && plen < NS_PREFIX_MAX; q++) {
+        char ch = *q;
+        if (ch == ' ' || ch == '>' || ch == '/' || ch == '\t' || ch == '\r' ||
+            ch == '\n')
+            return n;
+        pre[plen++] = ch;
+        if (ch == ':') break;
+    }
+    if (plen < 2 || pre[plen - 1] != ':') return n;
+
+    /* dst trails src, and pre is a copy because the root's own prefix is
+       the first thing overwritten */
+    char *dst = buf + (p - buf);
+    const char *src = p;
+    while (src < end) {
+        const char *lt = memchr(src, '<', (size_t)(end - src));
+        if (!lt) lt = end;
+        const char *name = lt < end ? lt + 1 : end;
+        if (name < end && *name == '/') name++;
+        size_t keep = (size_t)(name - src);
+        memmove(dst, src, keep);
+        dst += keep;
+        src = name;
+        if ((size_t)(end - src) >= plen && memcmp(src, pre, plen) == 0)
+            src += plen;
+    }
+    return (size_t)(dst - buf);
+}
+
 /* A part that is absent and one that is present but unreadable need
    different handling: several parts are optional, and silently treating a
    corrupt one as missing would drop shared strings or date styles. */
@@ -521,9 +577,9 @@ static int zsrc_read(zipsrc_t *z, const char *name, buf_t *out)
         return ZPART_CORRUPT;
     if (crc32_of(buf, (size_t)st.m_uncomp_size) != st.m_crc32)
         return ZPART_CORRUPT;
-    buf[st.m_uncomp_size] = 0;
     out->p = buf;
-    out->n = (size_t)st.m_uncomp_size;
+    out->n = strip_ns_prefix(buf, (size_t)st.m_uncomp_size);
+    buf[out->n] = 0;
     return ZPART_OK;
 }
 
@@ -753,7 +809,12 @@ static long wb_sheet_lookup(buf_t wb, const char *want_name, long want_idx,
         const char *q2;
         while ((q2 = next_attr(q, end, &a)) != NULL) {
             if (attr_is(&a, "name")) { nm.p = a.v; nm.n = a.vlen; }
-            else if (attr_is(&a, "r:id")) { r.p = a.v; r.n = a.vlen; }
+            /* r: is only the customary prefix for the relationships
+               namespace; <sheet> has no other attribute ending in :id */
+            else if (a.nlen > 3 && memcmp(a.n + a.nlen - 3, ":id", 3) == 0) {
+                r.p = a.v;
+                r.n = a.vlen;
+            }
             q = q2;
         }
         idx++;
@@ -1333,7 +1394,15 @@ static void parse_rows(chunk_t *ck)
                     continue;
                 }
                 if (q3[1] == 'f') {   /* formula body may contain quoted "<c" */
-                    const char *fe = sfind(q3, end, "</f>");
+                    /* Excel writes the dependents of a filled-down formula
+                       as <f t="shared" si="0"/>, with no body.  Looking for
+                       </f> from there runs on to some later cell's formula,
+                       or off the end of the sheet, and silently drops every
+                       cell in between. */
+                    const char *gt = memchr(q3, '>', (size_t)(end - q3));
+                    if (!gt) { p = end; break; }
+                    if (gt[-1] == '/') { q3 = gt + 1; continue; }
+                    const char *fe = sfind(gt, end, "</f>");
                     if (!fe) { p = end; break; }
                     q3 = fe + 4;
                     continue;
@@ -1937,6 +2006,7 @@ static void *inflate_thread(void *arg)
         j->ok = 0;
         j->crc_bad = 1;
     }
+    if (j->ok) j->out_n = strip_ns_prefix(j->out, j->out_n);
     return NULL;
 }
 
@@ -1982,6 +2052,8 @@ static int sheet_extract_finish(infjob_t *ij, buf_t *out, pthread_t *th,
 {
     if (spawned) pthread_join(*th, NULL);
     if (!ij->ok) return 0;
+    out->n = ij->out_n;   /* shorter than the archive's size if a namespace
+                             prefix was stripped */
     out->p[out->n] = 0;
     return 1;
 }
