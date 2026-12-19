@@ -1,20 +1,22 @@
-## Patch release 0.1.2
+## Patch release 0.1.3
 
-This release fixes two bugs and corrects the documentation.
+This release fixes three bugs in how worksheets are read. Each could return
+wrong data without an error or warning, and each has regression tests.
 
-* Worker threads are now joined before an R error propagates. In 0.1.1 an
-  error raised while building text columns or parsing workbook metadata left
-  the threads running and writing into freed memory, which could crash the
-  session or corrupt data. A raw NUL byte in a cell was enough to trigger it.
-  A regression test is included.
+* Cells are no longer lost from sheets that contain a filled-down formula.
+  Excel writes the dependent cells of such a fill with an empty
+  `<f t="shared" si="0"/>` element. In 0.1.2 the parser searched for a
+  closing `</f>` from that element and skipped every cell up to the next
+  formula that had one, or to the end of the sheet.
 
-* An `na` marker stored XML-escaped in the sheet (for example `N&amp;A` for
-  `"N&A"`), or split across the rich-text runs of an inline string, is now
-  matched before the column type is guessed. In 0.1.1 such a cell counted as
-  text, so a numeric column holding it was returned as character.
+* Workbooks that bind the spreadsheet namespace to a prefix (`<x:row>` where
+  Excel writes `<row>`), as the Open XML SDK does, are now read. In 0.1.2 a
+  fully prefixed workbook failed with a "sheet not found" error, and a
+  partly prefixed one was read with wrong contents.
 
-* The README and package documentation were corrected where they overstated
-  the implementation. There is no change in behaviour from these edits.
+* A sheet whose relationship id is written under a prefix other than `r:` is
+  now resolved through the workbook relationships. In 0.1.2 it was located
+  by its position in the workbook, which could return a different sheet.
 
 ## Test environments
 

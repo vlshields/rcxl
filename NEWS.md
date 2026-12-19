@@ -1,4 +1,4 @@
-# rcxl (development version)
+# rcxl 0.1.3
 
 * Cells are no longer lost from sheets that contain a filled-down formula.
   Excel stores the formula on the first cell of the fill and writes the
