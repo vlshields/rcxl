@@ -1,5 +1,10 @@
 # Changelog
 
+## rcxl 0.1.4
+
+- The package now sets `R_forceSymbols()` when it loads, as R-devel’s
+  check asks. The exported functions behave as before.
+
 ## rcxl 0.1.3
 
 - Cells are no longer lost from sheets that contain a filled-down
