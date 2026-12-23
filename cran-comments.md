@@ -1,7 +1,14 @@
-## Patch release 0.1.3
+## Patch release 0.1.4
 
-This release fixes three bugs in how worksheets are read. Each could return
-wrong data without an error or warning, and each has regression tests.
+This release follows 0.1.2 on CRAN. Version 0.1.3 was not submitted, and its
+changes are included here.
+
+It addresses the NOTE on r-devel-linux-x86_64-fedora-clang ("Please ensure
+forceSymbols = TRUE in dynlib 'rcxl'") by calling R_forceSymbols(dll, TRUE) in
+R_init_rcxl.
+
+It also fixes three bugs in how worksheets are read. Each could return wrong
+data without an error or warning, and each has regression tests.
 
 * Cells are no longer lost from sheets that contain a filled-down formula.
   Excel writes the dependent cells of such a fill with an empty
@@ -21,13 +28,8 @@ wrong data without an error or warning, and each has regression tests.
 ## Test environments
 
 * local: Debian GNU/Linux 13 (trixie), R 4.5.0
-* win-builder: Windows Server 2022 x64, R 4.6.2 (release) and R 4.5.3
-  (oldrelease)
 * GitHub Actions: macOS (R release), Windows (R release), Ubuntu (R devel,
   release, and oldrel-1), all with --as-cran
-
-The mac-builder service was unavailable at the time of submission, so macOS
-was checked via GitHub Actions instead.
 
 The full test suite was also run locally under valgrind and on a build with
 the address and undefined-behaviour sanitizers, with no reports.
@@ -35,9 +37,6 @@ the address and undefined-behaviour sanitizers, with no reports.
 ## R CMD check results
 
 0 errors | 0 warnings | 0 notes
-
-The local check alone adds one NOTE from the future file timestamps check,
-"unable to verify current time". It does not appear on win-builder.
 
 The incoming feasibility check may report "decompressors" in DESCRIPTION as
 possibly misspelled. It is spelled correctly; it is the plural of

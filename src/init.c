@@ -21,4 +21,5 @@ void R_init_rcxl(DllInfo *dll)
     rcxl_crc32_init();
     R_registerRoutines(dll, NULL, call_entries, NULL, NULL);
     R_useDynamicSymbols(dll, FALSE);
+    R_forceSymbols(dll, TRUE);
 }
